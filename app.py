@@ -1,13 +1,14 @@
+
 import os, math, wave, random, asyncio, textwrap, requests
 import numpy as np
 import streamlit as st
 import edge_tts
 from PIL import Image, ImageDraw, ImageFont
-from moviepy import ImageClip, AudioFileClip, CompositeVideoClip, CompositeAudioClip, concatenate_videoclips
+from moviepy import ImageClip, VideoFileClip, AudioFileClip, CompositeVideoClip, CompositeAudioClip, concatenate_videoclips
 
-st.set_page_config(page_title="나만의 자동 쇼츠 생성기", page_icon="🎬", layout="centered")
-st.title("🎬 나만의 자동 쇼츠 생성기")
-st.caption("대본만 붙여넣으면 성우·자막·배경음악·실사 화면이 자동으로 완성됩니다.")
+st.set_page_config(page_title="나만의 AI 드라마 & 쇼츠 생성기", page_icon="🎬", layout="centered")
+st.title("🎬 나만의 AI 드라마 & 쇼츠 생성기")
+st.caption("연기 영상(.mp4)을 올리면 남녀 대화 성우·자막·배경음악이 자동으로 입혀집니다.")
 
 PIXABAY_KEY = "59282241-1499603e4ea7fd5f2347313a7"
 FONT_PATH = "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf"
@@ -21,10 +22,7 @@ KEYWORDS = {
     "블루베리": "blueberries", "귀리": "oatmeal", "오트밀": "oatmeal bowl",
     "커피": "black coffee", "바나나": "banana", "고구마": "sweet potato",
     "우유": "glass of milk", "토마토": "fresh tomato", "물": "glass of water",
-    "건강": "healthy vegetables", "음식": "korean healthy food", "이혼": "sad korean woman",
-    "미안": "sad korean man", "통장": "korean woman letter", "빚": "korean man working",
-    "눈물": "crying woman", "고마": "korean couple hug", "야근": "korean office",
-    "팀장": "business meeting", "사장": "office presentation"
+    "건강": "healthy vegetables", "음식": "korean healthy food"
 }
 
 def make_bgm(text, dur, out_wav):
@@ -57,9 +55,6 @@ def fetch_photo(query, out_path):
         try:
             r = requests.get(url, params={"key": PIXABAY_KEY, "q": q, "image_type": "photo", "orientation": "vertical", "per_page": 6}, timeout=8).json()
             hits = r.get("hits", [])
-            if not hits:
-                r = requests.get(url, params={"key": PIXABAY_KEY, "q": q, "image_type": "photo", "per_page": 6}, timeout=8).json()
-                hits = r.get("hits", [])
             if hits:
                 data = requests.get(random.choice(hits[:4])["largeImageURL"], timeout=8).content
                 open(out_path, "wb").write(data)
@@ -68,7 +63,32 @@ def fetch_photo(query, out_path):
             pass
     return None
 
-def build_clip(img_path, text, dur):
+def make_sub_clip(text, dur):
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    ft = ImageFont.truetype(FONT_PATH, 74) if os.path.exists(FONT_PATH) else ImageFont.load_default()
+    y = 1130
+    for line in textwrap.wrap(text, width=14):
+        bb = dr.textbbox((0, 0), line, font=ft)
+        dr.text(((W - (bb[2] - bb[0])) // 2, y), line, font=ft, fill=(255, 255, 255, 255), stroke_width=6, stroke_fill=(0, 0, 0, 255))
+        y += 100
+    return ImageClip(np.array(im)).with_duration(dur)
+
+def fit_video_clip(vpath, dur):
+    clip = VideoFileClip(vpath).without_audio()
+    r, tr = clip.w / clip.h, W / H
+    if r > tr:
+        nw = int(clip.h * tr)
+        clip = clip.cropped(x1=(clip.w - nw) // 2, y1=0, x2=(clip.w + nw) // 2, y2=clip.h)
+    else:
+        nh = int(clip.w / tr)
+        clip = clip.cropped(x1=0, y1=(clip.h - nh) // 2, x2=clip.w, y2=(clip.h + nh) // 2)
+    clip = clip.resized((W, H))
+    if clip.duration < dur:
+        clip = concatenate_videoclips([clip] * math.ceil(dur / clip.duration))
+    return clip.subclipped(0, dur)
+
+def fit_image_clip(img_path, dur):
     if img_path and os.path.exists(img_path):
         im = Image.open(img_path).convert("RGB")
         r, tr = im.width / im.height, W / H
@@ -76,23 +96,19 @@ def build_clip(img_path, text, dur):
         im = im.resize((W, H), Image.Resampling.LANCZOS)
     else:
         im = Image.new("RGB", (W, H), (35, 45, 65))
-    dr = ImageDraw.Draw(im)
-    ft = ImageFont.truetype(FONT_PATH, 74) if os.path.exists(FONT_PATH) else ImageFont.load_default()
-    y = 1130
-    for line in textwrap.wrap(text, width=14):
-        bb = dr.textbbox((0, 0), line, font=ft)
-        dr.text(((W - (bb[2] - bb[0])) // 2, y), line, font=ft, fill=(255, 255, 255), stroke_width=6, stroke_fill=(0, 0, 0))
-        y += 100
     base = ImageClip(np.array(im)).with_duration(dur)
     zoomed = base.resized(lambda t: 1.0 + 0.08 * (t / max(dur, 0.1))).with_position(("center", "center"))
     return CompositeVideoClip([zoomed], size=(W, H)).with_duration(dur)
 
-async def create_video(lines, mode, use_bgm):
+async def create_video(lines, mode, use_bgm, uploaded_videos):
     os.makedirs("work", exist_ok=True)
     clips = []
     progress = st.progress(0)
+    # 업로드된 파일들을 이름순(1.mp4, 2.mp4...)으로 정렬
+    sorted_vids = sorted(uploaded_videos, key=lambda x: x.name) if uploaded_videos else []
+
     for i, raw in enumerate(lines, 1):
-        if mode == "남녀 대화형 드라마":
+        if mode == "남녀 대화형 AI 드라마":
             is_m = any(raw.startswith(t) for t in ["[남자]", "[남편]", "[아빠]", "[팀장]", "[사장님]", "[아들]", "[상사]"])
             voice = "ko-KR-InJoonNeural" if is_m else "ko-KR-SunHiNeural"
             pitch = "-12Hz" if raw.startswith("[시어머니]") else "+0Hz"
@@ -101,13 +117,24 @@ async def create_video(lines, mode, use_bgm):
         else:
             voice, pitch, rate, txt = "ko-KR-InJoonNeural", "+0Hz", "+10%", raw
 
-        af, imf = f"work/a_{i}.mp3", f"work/i_{i}.jpg"
+        af = f"work/a_{i}.mp3"
         await edge_tts.Communicate(txt, voice, rate=rate, pitch=pitch).save(af)
         ac = AudioFileClip(af)
         dur = ac.duration + 0.25
-        kw = "fresh green nature sunlight" if (mode != "남녀 대화형 드라마" and i == len(lines)) else next((v for k, v in KEYWORDS.items() if k in txt), "korean lifestyle")
-        res_img = fetch_photo(kw, imf)
-        clips.append(build_clip(res_img, txt, dur).with_audio(ac))
+
+        # 해당 순서에 업로드된 연기 동영상(.mp4)이 있으면 최우선 사용
+        if i <= len(sorted_vids):
+            vpath = f"work/up_{i}.mp4"
+            with open(vpath, "wb") as vf:
+                vf.write(sorted_vids[i - 1].getbuffer())
+            bg = fit_video_clip(vpath, dur)
+        else:
+            imf = f"work/i_{i}.jpg"
+            kw = "fresh green nature sunlight" if (mode != "남녀 대화형 AI 드라마" and i == len(lines)) else next((v for k, v in KEYWORDS.items() if k in txt), "korean lifestyle")
+            bg = fit_image_clip(fetch_photo(kw, imf), dur)
+
+        sub = make_sub_clip(txt, dur)
+        clips.append(CompositeVideoClip([bg, sub]).with_audio(ac))
         progress.progress(i / len(lines))
 
     vid = concatenate_videoclips(clips, method="compose")
@@ -119,18 +146,25 @@ async def create_video(lines, mode, use_bgm):
     vid.write_videofile(out_mp4, fps=24, codec="libx264", audio_codec="aac", preset="ultrafast")
     return out_mp4
 
-mode = st.radio("제작 모드 선택", ["건강/정보 실사 모드 (남성 성우)", "남녀 대화형 드라마 ([여자]/[남자] 태그)"], horizontal=True)
-use_bgm = st.checkbox("대본 분위기 맞춤형 배경음악 자동 생성 포함", value=True)
-script_input = st.text_area("쇼츠 대본 입력 (엔터 한 줄 = 한 장면)", height=220, placeholder="여기에 대본을 붙여넣으세요...")
+mode = st.radio("제작 모드 선택", ["남녀 대화형 AI 드라마", "건강/정보 실사 모드"], horizontal=True)
+use_bgm = st.checkbox("대본 분위기 맞춤형 배경음악 자동 생성", value=True)
 
-if st.button("🚀 쇼츠 영상 바로 만들기", type="primary", use_container_width=True):
+uploaded_vids = st.file_uploader(
+    "🎬 AI 연기 동영상(.mp4) 올리기 (파일명을 1.mp4, 2.mp4... 순서로 올리면 대사와 자동 매칭됩니다)",
+    type=["mp4", "mov"],
+    accept_multiple_files=True
+)
+
+script_input = st.text_area("쇼츠 대본 입력 (엔터 한 줄 = 한 장면)", height=200, placeholder="[시어머니] 생신 상차림에 꼴랑 이 낡은 봉투 하나니?\n[며느리] 죄송해요 어머니... 한번 열어보세요.")
+
+if st.button("🚀 드라마/쇼츠 영상 완성하기", type="primary", use_container_width=True):
     lines = [l.strip() for l in script_input.splitlines() if l.strip()]
     if not lines:
         st.warning("대본을 먼저 입력해 주세요!")
     else:
-        with st.spinner("AI가 성우 녹음, 고화질 화면, 자막을 합성하고 있습니다 (약 20초 소요)..."):
-            result_path = asyncio.run(create_video(lines, mode, use_bgm))
-        st.success("🎉 쇼츠 영상이 완성되었습니다!")
+        with st.spinner("연기 영상과 남녀 성우 대사·자막·배경음을 합성 중입니다..."):
+            result_path = asyncio.run(create_video(lines, mode, use_bgm, uploaded_vids))
+        st.success("🎉 진짜 AI 드라마 쇼츠가 완성되었습니다!")
         st.video(result_path)
         with open(result_path, "rb") as f:
-            st.download_button("📥 핸드폰/PC에 영상 저장하기 (.mp4)", f, file_name="완성된_쇼츠.mp4", mime="video/mp4", use_container_width=True)
+            st.download_button("📥 핸드폰/PC에 영상 저장하기 (.mp4)", f, file_name="완성된_AI드라마.mp4", mime="video/mp4", use_container_width=True)
