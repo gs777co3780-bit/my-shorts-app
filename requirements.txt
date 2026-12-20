@@ -1,0 +1,6 @@
+streamlit
+edge-tts
+moviepy
+Pillow
+requests
+numpy
