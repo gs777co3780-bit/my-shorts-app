@@ -108,12 +108,17 @@ async def create_video(lines, mode, use_bgm, uploaded_videos):
     sorted_vids = sorted(uploaded_videos, key=lambda x: x.name) if uploaded_videos else []
 
     for i, raw in enumerate(lines, 1):
-        if mode == "남녀 대화형 AI 드라마":
-            is_m = any(raw.startswith(t) for t in ["[남자]", "[남편]", "[아빠]", "[팀장]", "[사장님]", "[아들]", "[상사]"])
-            voice = "ko-KR-InJoonNeural" if is_m else "ko-KR-SunHiNeural"
-            pitch = "-12Hz" if raw.startswith("[시어머니]") else "+0Hz"
-            rate = "-5%" if raw.startswith("[시어머니]") else "+5%"
-            txt = raw.split("]", 1)[1].strip() if raw.startswith("[") and "]" in raw else raw
+             if mode == "남녀 대화형 AI 드라마":
+         if raw.startswith("[천마]"):
+             voice, pitch, rate = "ko-KR-InJoonNeural", "-15Hz", "+0%"
+         elif raw.startswith(("[장로]", "[사부]")):
+             voice, pitch, rate = "ko-KR-InJoonNeural", "-22Hz", "-5%"
+         elif raw.startswith(("[여자]", "[아내]", "[며느리]")):
+             voice, pitch, rate = "ko-KR-SunHiNeural", "+0Hz", "+5%"
+         else:
+             voice, pitch, rate = "ko-KR-InJoonNeural", "+5Hz", "+8%"
+         txt = raw.split("]", 1)[1].strip() if raw.startswith("[") and "]" in raw else raw
+
         else:
             voice, pitch, rate, txt = "ko-KR-InJoonNeural", "+0Hz", "+10%", raw
 
